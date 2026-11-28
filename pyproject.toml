@@ -72,7 +72,7 @@ dlimp = { git = "https://github.com/kvablack/dlimp", rev = "ad72ce3a9b414db2185b
 
 [tool.uv.workspace]
 members = ["packages/*"]
-exclude = ["examples/realman_pika"]
+exclude = ["examples/realman_pika", "visual_prompt/data"]
 
 [tool.ruff]
 line-length = 120

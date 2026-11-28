@@ -550,6 +550,9 @@ class TrainConfig:
     # Precision for PyTorch training.
     pytorch_training_precision: Literal["bfloat16", "float32"] = "bfloat16"
 
+    # Optional lower-memory parameter storage for single-GPU debugging; full training keeps float32 parameters.
+    trainable_param_dtype: Literal["float32", "bfloat16"] = "float32"
+
     lr_schedule: _optimizer.LRScheduleConfig = dataclasses.field(default_factory=_optimizer.CosineDecaySchedule)
     optimizer: _optimizer.OptimizerConfig = dataclasses.field(default_factory=_optimizer.AdamW)
     ema_decay: float | None = 0.99
@@ -1477,6 +1480,67 @@ _CONFIGS = [
         weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi05_base/params"),
         num_train_steps=20_000,
         batch_size=64,
+    ),
+    TrainConfig(
+        name="pi05_aloha_pick_place_30_v21",
+        model=pi0_config.Pi0Config(pi05=True),
+        data=LeRobotAlohaDataConfig(
+            repo_id="Zehao123/aloha_pick_place_30_v21",
+            adapt_to_pi=False,
+            base_config=DataConfig(prompt_from_task=True),
+            repack_transforms=_transforms.Group(
+                inputs=[
+                    _transforms.RepackTransform(
+                        {
+                            "images": {"cam_high": "observation.images.cam_high"},
+                            "state": "observation.state",
+                            "actions": "action",
+                            "prompt": "prompt",
+                        }
+                    )
+                ]
+            ),
+        ),
+        weight_loader=weight_loaders.CheckpointWeightLoader("./model/pi05_base/params"),
+        batch_size=32,
+        fsdp_devices=4,
+        num_workers=4,
+        num_train_steps=20_000,
+        log_interval=20,
+        save_interval=1000,
+    ),
+    TrainConfig(
+        name="pi05_aloha_pick_place_30_v21_debug_h8",
+        model=pi0_config.Pi0Config(pi05=True, action_horizon=8, max_token_len=64),
+        data=LeRobotAlohaDataConfig(
+            repo_id="local/pi05_aloha_pick_place_30_v21",
+            adapt_to_pi=False,
+            base_config=DataConfig(prompt_from_task=True),
+            repack_transforms=_transforms.Group(
+                inputs=[
+                    _transforms.RepackTransform(
+                        {
+                            "images": {"cam_high": "observation.images.cam_high"},
+                            "state": "observation.state",
+                            "actions": "action",
+                            "prompt": "prompt",
+                        }
+                    )
+                ]
+            ),
+        ),
+        weight_loader=weight_loaders.CheckpointWeightLoader("./model/pi05_base/params"),
+        optimizer=_optimizer.SGD(momentum=0.0),
+        trainable_param_dtype="bfloat16",
+        batch_size=1,
+        fsdp_devices=1,
+        num_workers=0,
+        num_train_steps=1,
+        log_interval=1,
+        save_interval=1,
+        keep_period=None,
+        ema_decay=None,
+        wandb_enabled=False,
     ),
     #
     # Fine-tuning DROID configs.

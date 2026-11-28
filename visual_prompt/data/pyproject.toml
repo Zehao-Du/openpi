@@ -1,0 +1,21 @@
+[project]
+name = "openpi-visual-prompt-data"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "av>=15.0.0",
+    "h5py>=3.13.0",
+    "lerobot[dataset,transformers-dep]",
+    "numpy>=2.0.0",
+    "pillow>=11.0.0",
+    "pyarrow>=20.0.0",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.3.4"]
+
+[tool.uv.sources]
+lerobot = { git = "https://github.com/Zehao-Du/lerobot.git", rev = "80ce3dbe23eface96bdf3e1d8ebb090fdca76e68" }
+
+[tool.uv]
+package = false

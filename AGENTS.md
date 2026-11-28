@@ -4,7 +4,7 @@
 
 conda 环境使用 zehao_openpi
 运行指令时使用uv，格式为 ```uv run --project xxx```
-预计运行时间较长的数据处理、训练或评测任务必须在 `tmux` 会话中启动，禁止依赖前台终端、`nohup` 或临时 `setsid` 进程；启动后应记录会话名，并通过 `tmux capture-pane` 或日志检查进度和最终状态。
+预计运行时间较长的数据处理或评测任务必须在 `tmux` 会话中启动，禁止依赖前台终端、`nohup` 或临时 `setsid` 进程；启动后应记录会话名，并通过 `tmux capture-pane` 或日志检查进度和最终状态。训练脚本直接在交 job 的交互式终端运行，不使用 `tmux`。
 
 ## pikarealman 开发
 
@@ -50,6 +50,7 @@ lerobot 数据集命名格式为 "模型_(visual prompt)_数采方式_任务_epi
 
 ## 训练脚本
 
+训练脚本一律直接运行，禁止在脚本中启动或依赖 `tmux`，也不要求运行者先进入 `tmux`。
 `scripts/job_on_qz` 目录下的文件目的为方便copy到命令行执行，没有格式要求，一般为人工更改
 `scripts/job_on_qz` 目录下的目录格式为 `task_name/模型_(visual prompt)_数采方式_任务_episode条数_版本(可能为时间)`，其中 `episode条数` 同样按处理前的原始 episode（或 recording）数量填写。目录目的为交 job 时直接运行，但是交 job 只有交互式截面，由 agent 写，人类提交。
 所有可能覆盖已有输出的脚本只能通过显式 `--overwrite` 参数确认覆盖，禁止使用 `input()` 或其他方式等待交互确认；交 job 的命令需要覆盖时必须直接传入 `--overwrite`。

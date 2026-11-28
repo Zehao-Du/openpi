@@ -4,3 +4,6 @@
 [submodule "third_party/libero"]
 	path = third_party/libero
 	url = https://github.com/Lifelong-Robot-Learning/LIBERO.git
+[submodule "visual_prompt/vp_rss"]
+	path = visual_prompt/vp_rss
+	url = git@github.com:Zehao-Du/vp_rss.git

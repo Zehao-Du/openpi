@@ -2,7 +2,10 @@
 artifacts/
 assets/
 checkpoints/
-data/
+**/data/*
+!**/data/.gitkeep
+!visual_prompt/data/pyproject.toml
+!visual_prompt/data/uv.lock
 wandb/
 
 # Byte-compiled / optimized / DLL files
@@ -174,6 +177,8 @@ Logs/
 # Local task notes
 /TODO
 outputs/
+/model/
+/time/results/
 
 # Job runtime logs.
 /scripts/job_on_qz/**/logs_*.txt
