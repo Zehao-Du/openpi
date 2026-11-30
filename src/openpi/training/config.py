@@ -237,6 +237,8 @@ class LeRobotAlohaDataConfig(DataConfigFactory):
     # the space used by the pi internal runtime which was used to train the base model. People who
     # use standard Aloha data should set this to true.
     adapt_to_pi: bool = True
+    # Zero the left arm state and actions for both training and inference.
+    mask_left_arm: bool = False
 
     # Repack transforms.
     repack_transforms: tyro.conf.Suppress[_transforms.Group] = dataclasses.field(
@@ -258,8 +260,8 @@ class LeRobotAlohaDataConfig(DataConfigFactory):
     @override
     def create(self, assets_dirs: pathlib.Path, model_config: _model.BaseModelConfig) -> DataConfig:
         data_transforms = _transforms.Group(
-            inputs=[aloha_policy.AlohaInputs(adapt_to_pi=self.adapt_to_pi)],
-            outputs=[aloha_policy.AlohaOutputs(adapt_to_pi=self.adapt_to_pi)],
+            inputs=[aloha_policy.AlohaInputs(adapt_to_pi=self.adapt_to_pi, mask_left_arm=self.mask_left_arm)],
+            outputs=[aloha_policy.AlohaOutputs(adapt_to_pi=self.adapt_to_pi, mask_left_arm=self.mask_left_arm)],
         )
         if self.use_delta_joint_actions:
             delta_action_mask = _transforms.make_bool_mask(6, -1, 6, -1)
@@ -269,6 +271,11 @@ class LeRobotAlohaDataConfig(DataConfigFactory):
             )
 
         model_transforms = ModelTransformFactory(default_prompt=self.default_prompt)(model_config)
+        if self.mask_left_arm:
+            model_transforms = _transforms.Group(
+                inputs=(aloha_policy.MaskAlohaLeftArm(), *model_transforms.inputs),
+                outputs=model_transforms.outputs,
+            )
 
         return dataclasses.replace(
             self.create_base_config(assets_dirs, model_config),
@@ -1508,6 +1515,82 @@ _CONFIGS = [
         num_train_steps=20_000,
         log_interval=20,
         save_interval=1000,
+    ),
+    TrainConfig(
+        name="pi05_aloha_pick_place_30_v21_right_arm",
+        model=pi0_config.Pi0Config(pi05=True, action_mask=(False,) * 7 + (True,) * 7 + (False,) * 18),
+        data=LeRobotAlohaDataConfig(
+            repo_id="Zehao123/aloha_pick_place_30_v21",
+            adapt_to_pi=False,
+            mask_left_arm=True,
+            base_config=DataConfig(prompt_from_task=True),
+            repack_transforms=_transforms.Group(
+                inputs=[
+                    _transforms.RepackTransform(
+                        {
+                            "images": {
+                                "cam_high": "observation.images.cam_high",
+                                "cam_left_wrist": "observation.images.cam_left",
+                                "cam_right_wrist": "observation.images.cam_right",
+                            },
+                            "state": "observation.state",
+                            "actions": "action",
+                            "prompt": "prompt",
+                        }
+                    )
+                ]
+            ),
+        ),
+        weight_loader=weight_loaders.CheckpointWeightLoader("./model/pi05_base/params"),
+        batch_size=32,
+        fsdp_devices=4,
+        num_workers=4,
+        num_train_steps=20_000,
+        log_interval=20,
+        save_interval=1000,
+    ),
+    TrainConfig(
+        name="pi05_aloha_pick_place_30_v21_right_arm_debug_h8",
+        model=pi0_config.Pi0Config(
+            pi05=True,
+            action_horizon=8,
+            max_token_len=64,
+            action_mask=(False,) * 7 + (True,) * 7 + (False,) * 18,
+        ),
+        data=LeRobotAlohaDataConfig(
+            repo_id="local/pi05_aloha_pick_place_30_v21",
+            adapt_to_pi=False,
+            mask_left_arm=True,
+            base_config=DataConfig(prompt_from_task=True),
+            repack_transforms=_transforms.Group(
+                inputs=[
+                    _transforms.RepackTransform(
+                        {
+                            "images": {
+                                "cam_high": "observation.images.cam_high",
+                                "cam_left_wrist": "observation.images.cam_left",
+                                "cam_right_wrist": "observation.images.cam_right",
+                            },
+                            "state": "observation.state",
+                            "actions": "action",
+                            "prompt": "prompt",
+                        }
+                    )
+                ]
+            ),
+        ),
+        weight_loader=weight_loaders.CheckpointWeightLoader("./model/pi05_base/params"),
+        optimizer=_optimizer.SGD(momentum=0.0),
+        trainable_param_dtype="bfloat16",
+        batch_size=1,
+        fsdp_devices=1,
+        num_workers=0,
+        num_train_steps=1,
+        log_interval=1,
+        save_interval=1,
+        keep_period=None,
+        ema_decay=None,
+        wandb_enabled=False,
     ),
     TrainConfig(
         name="pi05_aloha_pick_place_30_v21_debug_h8",

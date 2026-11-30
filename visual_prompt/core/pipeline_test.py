@@ -100,6 +100,11 @@ def test_pick_place_profiles_and_appearance() -> None:
             image, "place cube", target=target, context=context
         )
         assert np.any(result.image_rgb != image)
+        assert tuple(result.image_rgb[50, 80]) == (255, 0, 0)
+        if profile != "object_only":
+            assert tuple(result.image_rgb[60, 120]) == (51, 255, 0)
+    with pytest.raises(ValueError, match="colors must differ"):
+        PickPlacePromptConfig(profile="object_plus_target", color="green", goal_color="green")
     for mode, expected in (("white_model", (255, 255, 255)), ("black_model", (0, 0, 0))):
         result = VisualPromptGenerator((AppearancePromptConfig(mode),)).generate(image, "object", target=target)
         assert tuple(result.image_rgb[60, 80]) == expected

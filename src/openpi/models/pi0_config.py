@@ -23,6 +23,8 @@ class Pi0Config(_model.BaseModelConfig):
 
     # Set the model specific defaults.
     action_dim: int = 32
+    # Optional mask for dimensions used by flow matching and action sampling.
+    action_mask: tuple[bool, ...] | None = None
     action_horizon: int = 50
     max_token_len: int = None  # type: ignore
     # Pi05 has two differences from Pi0:
@@ -35,6 +37,10 @@ class Pi0Config(_model.BaseModelConfig):
     pytorch_compile_mode: str | None = "max-autotune"
 
     def __post_init__(self):
+        if self.action_mask is not None and len(self.action_mask) != self.action_dim:
+            raise ValueError("action_mask length must match action_dim")
+        if self.action_mask is not None and not any(self.action_mask):
+            raise ValueError("action_mask must include at least one action dimension")
         if self.max_token_len is None:
             object.__setattr__(self, "max_token_len", 200 if self.pi05 else 48)
         if self.discrete_state_input is None:

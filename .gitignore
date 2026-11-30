@@ -6,6 +6,7 @@ checkpoints/
 !**/data/.gitkeep
 !visual_prompt/data/pyproject.toml
 !visual_prompt/data/uv.lock
+!visual_prompt/data/conversion_methods.md
 wandb/
 
 # Byte-compiled / optimized / DLL files

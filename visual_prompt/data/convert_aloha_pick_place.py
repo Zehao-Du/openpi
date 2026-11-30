@@ -4,6 +4,17 @@ Inspect the source without converting it:
 uv run --project visual_prompt/data --no-sync python \
   visual_prompt/data/convert_aloha_pick_place.py --input-dir /path/to/1126 --inspect
 
+Render SAM3 prompts for one episode to a side-by-side debug video without
+keeping a dataset. Prompt mode detects only on the first frame and tracks the
+selected instances afterward. Describe objects visible in that first frame:
+uv run --project visual_prompt/data --no-sync python \
+  visual_prompt/data/convert_aloha_pick_place.py \
+  --input-dir /path/to/1126 --episode-index 0 \
+  --task "Pick up the object and place it in the target area" \
+  --prompt-profile object_plus_target --selection-mode prompt \
+  --object-query "small wooden cube" --goal-query "object" \
+  --debug-video /path/to/episode0_before_after.mp4
+
 Convert without visual prompts:
 export HF_LEROBOT_HOME=/path/to/lerobot
 uv run --project visual_prompt/data --no-sync python \
@@ -15,18 +26,18 @@ uv run --project visual_prompt/data --no-sync python \
 Convert with gripper-event selection and visual prompts:
 uv run --project visual_prompt/data --no-sync python \
   visual_prompt/data/convert_aloha_pick_place.py --input-dir /path/to/1126 \
-  --repo-id owner/pi05_keypoint_aloha_pick_place_30_v21 \
+  --repo-id owner/pi05_visualprompt_aloha_pick_place_30_v21 \
   --fps 30 --task "Pick up the object and place it in the target area" \
-  --sam3-checkpoint /path/to/SAM3 --prompt-profile object_plus_target \
+  --prompt-profile object_plus_target \
   --object-query "object" --goal-query "placement area" --preview-video /path/to/preview.mp4
 
 Use explicit SAM3 descriptions instead of gripper-event selection:
 uv run --project visual_prompt/data --no-sync python \
   visual_prompt/data/convert_aloha_pick_place.py --input-dir /path/to/1126 \
-  --repo-id owner/pi05_keypoint_aloha_pick_place_30_v21 \
+  --repo-id owner/pi05_visualprompt_aloha_pick_place_30_v21 \
   --fps 30 --task "Place the red cube in the blue bowl" \
   --selection-mode prompt --object-query "red cube" --goal-query "blue bowl" \
-  --sam3-checkpoint /path/to/SAM3 --prompt-profile object_plus_target
+  --prompt-profile object_plus_target
 
 The gripper mode uses open/close events to choose grasp and release frames. SAM3
 segments the gripper, object candidates, and goal candidates on those frames;
@@ -53,6 +64,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import numpy as np
 from PIL import Image
+from PIL import ImageDraw
+from tqdm.auto import tqdm
 
 from visual_prompt.core import FrameContext
 from visual_prompt.core import PickPlacePromptConfig
@@ -61,10 +74,11 @@ from visual_prompt.core import VisualPromptGenerator
 from visual_prompt.core.perception import Sam3TargetLocator
 
 EPISODE_NAME = re.compile(r"episode(\d+)")
-DEFAULT_CAMERAS = ("cam_high",)
 CAMERA_NAMES = {"front": "cam_high", "left": "cam_left", "right": "cam_right"}
+DEFAULT_CAMERAS = tuple(CAMERA_NAMES.values())
 ARM_SLICES = {"left": slice(0, 7), "right": slice(7, 14), "both": slice(None)}
 GRIPPER_INDICES = {"left": 6, "right": 13}
+DEFAULT_SAM3_CHECKPOINT = Path("/inspire/hdd/project/robot-dna/czxs26220295/zehao/tools/foundation_model/sam3")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -93,14 +107,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--gripper-query", default="{arm} robot gripper", help="SAM3 query template for active gripper in gripper mode"
     )
-    parser.add_argument("--sam3-checkpoint", type=Path)
-    parser.add_argument("--sam3-device", default=None)
+    parser.add_argument("--sam3-checkpoint", type=Path, default=DEFAULT_SAM3_CHECKPOINT)
+    parser.add_argument("--sam3-device", default="cuda")
     parser.add_argument("--sam3-score-threshold", type=float, default=0.5)
     parser.add_argument("--sam3-mask-threshold", type=float, default=0.5)
     parser.add_argument("--sam3-input-size", type=int, default=448, help="SAM3 image side; must be a multiple of 14")
-    parser.add_argument(
-        "--sam3-stride", type=int, default=5, help="SAM3 interval for explicit prompt mode; positions are interpolated"
-    )
     parser.add_argument("--prompt-cameras", nargs="+", default=list(DEFAULT_CAMERAS))
     parser.add_argument("--episode-index", type=int, help="Convert only this raw episode index")
     parser.add_argument("--open-is-large", action=argparse.BooleanOptionalAction, default=True)
@@ -110,7 +121,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--lift-px", type=float, default=80.0, help="Image-space lift height for the heuristic trajectory profile"
     )
     parser.add_argument("--max-episodes", type=int, help="Debug limit; naming still uses the raw recording count")
-    parser.add_argument("--preview-video", type=Path, help="Side-by-side original/processed cam_high video")
+    parser.add_argument("--preview-video", type=Path, help="Original/processed video with one row per camera")
+    parser.add_argument(
+        "--debug-video", type=Path, help="Render all cameras of one episode to a before/after MP4; retain no dataset"
+    )
     parser.add_argument("--overwrite", action="store_true")
     return parser.parse_args(argv)
 
@@ -228,43 +242,27 @@ def _detect_prompt_tracks(
     locator: Sam3TargetLocator,
     object_query: str,
     goal_query: str | None,
-    stride: int,
 ) -> tuple[list[Target], list[Target] | None]:
-    """Select SAM3 instances around a linear prior, then interpolate occluded frames."""
+    """Detect on the first frame, then track the selected instances through the episode."""
     images = episode[f"camera/color/{_source_camera(camera)}"]
-    first = _decode_rgb(images, 0, image_root)
-    last = _decode_rgb(images, count - 1, image_root)
-    object_start = _largest(locator.locate_instances(first, object_query), "object at episode start")
-    goal_start = _largest(locator.locate_instances(first, goal_query), "goal at episode start") if goal_query else None
-    object_end = _nearest(
-        locator.locate_instances(last, object_query),
-        goal_start.center_xy if goal_start else object_start.center_xy,
-        "object at episode end",
-    )
-    object_anchors = {0: object_start, count - 1: object_end}
-    goal_anchors = {0: goal_start} if goal_start else {}
-    if goal_query:
-        goal_anchors[count - 1] = _nearest(
-            locator.locate_instances(last, goal_query), goal_start.center_xy, "goal at episode end"
-        )
-    for index in sorted({*range(stride, count - 1, stride)}):
-        image = _decode_rgb(images, index, image_root)
-        prior = tuple(
-            a + (b - a) * index / (count - 1) for a, b in zip(object_start.center_xy, object_end.center_xy, strict=True)
-        )
-        candidates = locator.locate_instances(image, object_query)
-        if candidates:
-            candidate = _nearest(candidates, prior, "object")
-            if np.linalg.norm(np.asarray(candidate.center_xy) - prior) <= max(60, object_start.length_px * 2):
-                object_anchors[index] = candidate
-        if goal_query:
-            candidates = locator.locate_instances(image, goal_query)
-            if candidates:
-                goal_anchors[index] = _nearest(candidates, goal_start.center_xy, "goal")
-    return (
-        _interpolate_targets(object_anchors, count, "object"),
-        _interpolate_targets(goal_anchors, count, "goal") if goal_query else None,
-    )
+    frames = [_decode_rgb(images, index, image_root) for index in range(count)]
+    object_start = _largest(locator.locate_instances(frames[0], object_query), "object at episode start")
+    goal_start = _largest(locator.locate_instances(frames[0], goal_query), "goal at episode start") if goal_query else None
+    seeds = (object_start,) if goal_start is None else (object_start, goal_start)
+    tracked = locator.track_targets(frames, seeds, description=f"Tracking {camera}")
+    object_track = []
+    last_object = object_start
+    for frame in tracked:
+        last_object = frame[0] or last_object
+        object_track.append(last_object)
+    goal_track = None
+    if goal_start is not None:
+        goal_track = []
+        last_goal = goal_start
+        for frame in tracked:
+            last_goal = frame[1] or last_goal
+            goal_track.append(last_goal)
+    return object_track, goal_track
 
 
 def _source_camera(name: str) -> str:
@@ -304,21 +302,30 @@ def _validate_episode(episode: Any, image_root: Path, cameras: tuple[str, ...], 
     return length
 
 
-def _preview_writer(path: Path, fps: int, width: int, height: int):
+def _preview_writer(path: Path, fps: int, width: int, height: int, camera_count: int):
     import av
 
     container = av.open(str(path), mode="w")
     stream = container.add_stream("libx264", rate=fps)
     stream.width = width * 2
-    stream.height = height
+    stream.height = height * camera_count
     stream.pix_fmt = "yuv420p"
     return container, stream
 
 
-def _write_preview(container: Any, stream: Any, original: np.ndarray, prompted: np.ndarray) -> None:
+def _write_preview(container: Any, stream: Any, rows: list[tuple[str, np.ndarray, np.ndarray]]) -> None:
     import av
 
-    frame = av.VideoFrame.from_ndarray(np.concatenate((original, prompted), axis=1), format="rgb24")
+    width = rows[0][1].shape[1]
+    image = Image.fromarray(np.concatenate([np.concatenate((before, after), axis=1) for _, before, after in rows]))
+    if rows[0][1].shape[0] >= 20:
+        draw = ImageDraw.Draw(image)
+        row_height = rows[0][1].shape[0]
+        for index, (camera, _, _) in enumerate(rows):
+            for x, label in ((8, f"{camera} original"), (width + 8, f"{camera} processed")):
+                y = index * row_height + 8
+                draw.text((x, y), label, fill="white", stroke_width=1, stroke_fill="black")
+    frame = av.VideoFrame.from_ndarray(np.asarray(image), format="rgb24")
     for packet in stream.encode(frame):
         container.mux(packet)
 
@@ -366,13 +373,13 @@ def _validate_args(args: argparse.Namespace, raw_count: int) -> None:
     if args.episode_index is not None and args.max_episodes is not None:
         raise ValueError("--episode-index and --max-episodes cannot be combined")
     if args.prompt_profile != "none":
-        if args.sam3_checkpoint is None or not args.sam3_checkpoint.is_dir():
-            raise FileNotFoundError("Prompted conversion requires a local --sam3-checkpoint directory")
+        if not args.sam3_checkpoint.is_dir():
+            raise FileNotFoundError(f"SAM3 checkpoint directory not found: {args.sam3_checkpoint}")
         if args.selection_mode == "prompt" and (
             not args.object_query or (args.prompt_profile != "object_only" and not args.goal_query)
         ):
             raise ValueError("Prompt selection requires --object-query and --goal-query")
-    if args.min_gripper_range <= 0 or args.event_margin_frames < 0 or args.lift_px <= 0 or args.sam3_stride < 1:
+    if args.min_gripper_range <= 0 or args.event_margin_frames < 0 or args.lift_px <= 0:
         raise ValueError("Gripper range and lift must be positive; event margin must be nonnegative")
 
 
@@ -396,7 +403,7 @@ def convert(args: argparse.Namespace) -> None:
     if not selected:
         raise ValueError(f"Episode {args.episode_index} is not in {args.input_dir}")
     with open_episode(selected[0][1]) as first:
-        cameras = tuple(CAMERA_NAMES[name] for name in first["camera/color"] if name in CAMERA_NAMES)
+        cameras = tuple(output for source, output in CAMERA_NAMES.items() if source in first["camera/color"])
         if "cam_high" not in cameras:
             raise ValueError("A front camera is required for pi05 ALOHA training")
         requested = set(args.prompt_cameras)
@@ -442,7 +449,7 @@ def convert(args: argparse.Namespace) -> None:
         )
         preview = None
         if args.preview_video:
-            preview = _preview_writer(stage / "preview.mp4", args.fps, shape[1], shape[0])
+            preview = _preview_writer(stage / "preview.mp4", args.fps, shape[1], shape[0], len(cameras))
         manifest = []
         try:
             for output_index, (source_index, member) in enumerate(selected):
@@ -520,10 +527,15 @@ def convert(args: argparse.Namespace) -> None:
                                 locator,
                                 object_query,
                                 goal_query if args.prompt_profile != "object_only" else None,
-                                args.sam3_stride,
                             )
                     tracked = dict(anchors)
-                    for frame_index in range(count):
+                    for frame_index in tqdm(
+                        range(count),
+                        desc=f"Writing video episode {source_index}",
+                        unit="frame",
+                        disable=preview is None or output_index != 0,
+                    ):
+                        preview_rows: list[tuple[str, np.ndarray, np.ndarray]] = []
                         frame: dict[str, Any] = {
                             "observation.state": states[frame_index, ARM_SLICES[args.arm]],
                             "action": actions[frame_index, ARM_SLICES[args.arm]],
@@ -572,8 +584,10 @@ def convert(args: argparse.Namespace) -> None:
                                     original, args.task, target=object_target, context=context, camera_name=camera
                                 ).image_rgb
                             frame[f"observation.images.{camera}"] = processed
-                            if preview is not None and output_index == 0 and camera == cameras[0]:
-                                _write_preview(*preview, original, processed)
+                            if preview is not None and output_index == 0:
+                                preview_rows.append((camera, original, processed))
+                        if preview_rows:
+                            _write_preview(*preview, preview_rows)
                         dataset.add_frame(frame)
                     dataset.save_episode()
                     manifest.append(
@@ -632,7 +646,48 @@ def convert(args: argparse.Namespace) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
-    convert(args)
+    if args.debug_video is None:
+        convert(args)
+    else:
+        render_debug_video(args)
+
+
+def render_debug_video(args: argparse.Namespace) -> None:
+    """Run the normal conversion path for one episode, retaining only its comparison video."""
+    if args.inspect or args.preview_video or args.max_episodes is not None:
+        raise ValueError("--debug-video cannot be combined with --inspect, --preview-video, or --max-episodes")
+    if args.output_root is not None or args.repo_id is not None:
+        raise ValueError("--debug-video does not accept --output-root or --repo-id")
+    if args.debug_video.suffix.lower() != ".mp4":
+        raise ValueError("--debug-video output must be an .mp4 file")
+    if args.prompt_profile == "none":
+        print(
+            "No visual prompt selected: both video halves will look the same. "
+            "Set --prompt-profile to enable SAM3.",
+            file=sys.stderr,
+        )
+    if not args.input_dir.is_dir():
+        raise NotADirectoryError(args.input_dir)
+    episodes = episode_members(args.input_dir)
+    if args.episode_index is None:
+        if len(episodes) != 1:
+            raise ValueError("--episode-index is required when --input-dir contains multiple episodes")
+        args.episode_index = episodes[0][0]
+    selected = next((path for number, path in episodes if number == args.episode_index), None)
+    if selected is None:
+        raise ValueError(f"Episode {args.episode_index} is not in {args.input_dir}")
+    if args.fps is None:
+        with open_episode(selected) as episode:
+            args.fps = round(1 / float(np.median(np.diff(episode["timestamp"][:]))))
+    if args.task is None:
+        args.task = "Debug ALOHA pick and place"
+
+    with tempfile.TemporaryDirectory(prefix="aloha-pick-place-debug-") as temporary_root:
+        args.output_root = Path(temporary_root)
+        args.repo_id = "local/aloha_pick_place_debug"
+        args.preview_video = args.debug_video
+        convert(args)
+    print(f"Wrote debug video to {args.debug_video}")
 
 
 if __name__ == "__main__":

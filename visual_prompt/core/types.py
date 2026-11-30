@@ -153,15 +153,19 @@ class PickPlacePromptConfig:
     """vp_rss object cube with optional target marker or transfer guide."""
 
     profile: Literal["object_only", "object_plus_target", "trajectory"] = "object_only"
-    color: str | Color = "green"
+    color: str | Color = "red"
+    goal_color: str | Color = "fluorescent_green"
     size_scale: float = 1.0
     guide_radius_px: int = 4
     guide_points: int = 16
 
     def __post_init__(self) -> None:
         rgb(self.color)
+        rgb(self.goal_color)
         if self.profile not in {"object_only", "object_plus_target", "trajectory"}:
             raise ValueError(f"Unknown pick-place profile: {self.profile}")
+        if self.profile != "object_only" and rgb(self.color) == rgb(self.goal_color):
+            raise ValueError("Object and target area prompt colors must differ")
         if self.size_scale <= 0 or self.guide_radius_px < 1 or self.guide_points < 2:
             raise ValueError("Pick-place marker scale, guide radius, and point count must be positive")
 

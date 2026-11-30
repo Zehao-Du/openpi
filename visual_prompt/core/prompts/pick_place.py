@@ -26,11 +26,11 @@ def render_pick_place(image: Image.Image, target: Target, config: PickPlacePromp
     goal = np.asarray(context.goal_xy, dtype=np.float64)
     if config.profile == "object_plus_target":
         radius = config.guide_radius_px * 2
-        draw.ellipse((*tuple(goal - radius), *tuple(goal + radius)), fill=rgb("fluorescent_green"))
+        draw.ellipse((*tuple(goal - radius), *tuple(goal + radius)), fill=rgb(config.goal_color))
         return
     if len(context.placement_path_xy) < 2:
         raise ValueError("Pick-place trajectory requires context.placement_path_xy")
     points = resample_path(np.asarray(context.placement_path_xy), config.guide_points)
     radius = config.guide_radius_px
     for point in points:
-        draw.ellipse((*tuple(point - radius), *tuple(point + radius)), fill=rgb("fluorescent_green"))
+        draw.ellipse((*tuple(point - radius), *tuple(point + radius)), fill=rgb(config.goal_color))

@@ -67,6 +67,7 @@ class Pi0(_model.BaseModel):
     def __init__(self, config: pi0_config.Pi0Config, rngs: nnx.Rngs):
         super().__init__(config.action_dim, config.action_horizon, config.max_token_len)
         self.pi05 = config.pi05
+        self.action_mask = config.action_mask
         paligemma_config = _gemma.get_config(config.paligemma_variant)
         action_expert_config = _gemma.get_config(config.action_expert_variant)
         # TODO: rewrite gemma in NNX. For now, use bridge.
@@ -194,6 +195,10 @@ class Pi0(_model.BaseModel):
 
         batch_shape = actions.shape[:-2]
         noise = jax.random.normal(noise_rng, actions.shape)
+        if self.action_mask is not None:
+            action_mask = jnp.asarray(self.action_mask)
+            noise = noise * action_mask
+            actions = actions * action_mask
         time = jax.random.beta(time_rng, 1.5, 1, batch_shape) * 0.999 + 0.001
         time_expanded = time[..., None, None]
         x_t = time_expanded * noise + (1 - time_expanded) * actions
@@ -211,6 +216,8 @@ class Pi0(_model.BaseModel):
         )
         v_t = self.action_out_proj(suffix_out[:, -self.action_horizon :])
 
+        if self.action_mask is not None:
+            return jnp.sum(jnp.square(v_t - u_t) * action_mask, axis=-1) / jnp.sum(action_mask)
         return jnp.mean(jnp.square(v_t - u_t), axis=-1)
 
     @override
@@ -229,6 +236,8 @@ class Pi0(_model.BaseModel):
         batch_size = observation.state.shape[0]
         if noise is None:
             noise = jax.random.normal(rng, (batch_size, self.action_horizon, self.action_dim))
+        if self.action_mask is not None:
+            noise = noise * jnp.asarray(self.action_mask)
 
         # first fill KV cache with a forward pass of the prefix
         prefix_tokens, prefix_mask, prefix_ar_mask = self.embed_prefix(observation)
@@ -268,6 +277,8 @@ class Pi0(_model.BaseModel):
             assert prefix_out is None
             v_t = self.action_out_proj(suffix_out[:, -self.action_horizon :])
 
+            if self.action_mask is not None:
+                v_t = v_t * jnp.asarray(self.action_mask)
             return x_t + dt * v_t, time + dt
 
         def cond(carry):

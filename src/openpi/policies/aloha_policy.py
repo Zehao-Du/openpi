@@ -34,6 +34,7 @@ class AlohaInputs(transforms.DataTransformFn):
     # If true, this will convert the joint and gripper values from the standard Aloha space to
     # the space used by the pi internal runtime which was used to train the base model.
     adapt_to_pi: bool = True
+    mask_left_arm: bool = False
 
     # The expected cameras names. All input cameras must be in this set. Missing cameras will be
     # replaced with black images and the corresponding `image_mask` will be set to False.
@@ -41,6 +42,9 @@ class AlohaInputs(transforms.DataTransformFn):
 
     def __call__(self, data: dict) -> dict:
         data = _decode_aloha(data, adapt_to_pi=self.adapt_to_pi)
+        if self.mask_left_arm:
+            data["state"] = np.asarray(data["state"]).copy()
+            data["state"][..., :7] = 0
 
         in_images = data["images"]
         if set(in_images) - set(self.EXPECTED_CAMERAS):
@@ -62,7 +66,7 @@ class AlohaInputs(transforms.DataTransformFn):
             "right_wrist_0_rgb": "cam_right_wrist",
         }
         for dest, source in extra_image_names.items():
-            if source in in_images:
+            if source in in_images and not (self.mask_left_arm and source == "cam_left_wrist"):
                 images[dest] = in_images[source]
                 image_masks[dest] = np.True_
             else:
@@ -79,6 +83,9 @@ class AlohaInputs(transforms.DataTransformFn):
         if "actions" in data:
             actions = np.asarray(data["actions"])
             actions = _encode_actions_inv(actions, adapt_to_pi=self.adapt_to_pi)
+            if self.mask_left_arm:
+                actions = actions.copy()
+                actions[..., :7] = 0
             inputs["actions"] = actions
 
         if "prompt" in data:
@@ -94,11 +101,29 @@ class AlohaOutputs(transforms.DataTransformFn):
     # If true, this will convert the joint and gripper values from the standard Aloha space to
     # the space used by the pi internal runtime which was used to train the base model.
     adapt_to_pi: bool = True
+    mask_left_arm: bool = False
 
     def __call__(self, data: dict) -> dict:
         # Only return the first 14 dims.
         actions = np.asarray(data["actions"][:, :14])
-        return {"actions": _encode_actions(actions, adapt_to_pi=self.adapt_to_pi)}
+        actions = _encode_actions(actions, adapt_to_pi=self.adapt_to_pi)
+        if self.mask_left_arm:
+            actions = actions.copy()
+            actions[..., :7] = 0
+        return {"actions": actions}
+
+
+@dataclasses.dataclass(frozen=True)
+class MaskAlohaLeftArm(transforms.DataTransformFn):
+    """Keep the left arm at zero after normalization, including constant quantile stats."""
+
+    def __call__(self, data: dict) -> dict:
+        data["state"] = np.asarray(data["state"]).copy()
+        data["state"][..., :7] = 0
+        if "actions" in data:
+            data["actions"] = np.asarray(data["actions"]).copy()
+            data["actions"][..., :7] = 0
+        return data
 
 
 def _joint_flip_mask() -> np.ndarray:

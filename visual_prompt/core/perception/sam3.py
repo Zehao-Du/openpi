@@ -79,6 +79,7 @@ class Sam3TargetLocator:
             model = Sam3Model.from_pretrained(checkpoint, config=config, local_files_only=True)
             processor = Sam3Processor.from_pretrained(checkpoint, local_files_only=True)
         self.model = model.to(self.device).eval()
+        self.checkpoint = Path(checkpoint) if checkpoint is not None else None
         self.processor = processor
         self.score_threshold = score_threshold
         self.mask_threshold = mask_threshold
@@ -133,3 +134,56 @@ class Sam3TargetLocator:
         if not len(masks):
             return None
         return target_from_mask(np.any(masks, axis=0), min_area=self.min_area)
+
+    def track_targets(
+        self, frames: list[np.ndarray], seeds: tuple[Target, ...], *, description: str = "SAM3 tracking"
+    ) -> list[tuple[Target | None, ...]]:
+        """Propagate first-frame SAM3 masks through a video with SAM3 Tracker."""
+        from transformers import Sam3TrackerVideoModel
+        from transformers import Sam3TrackerVideoProcessor
+
+        if not frames or not seeds or any(seed.mask is None for seed in seeds):
+            raise ValueError("Tracking requires frames and first-frame masks")
+        if self.checkpoint is None:
+            raise ValueError("A local SAM3 checkpoint is required for video tracking")
+        tracker_dtype = (
+            self._torch.bfloat16
+            if self._torch.device(self.device).type == "cuda" and self._torch.cuda.is_bf16_supported()
+            else self._torch.float32
+        )
+        tracker = Sam3TrackerVideoModel.from_pretrained(self.checkpoint, local_files_only=True)
+        tracker = tracker.to(self.device, dtype=tracker_dtype).eval()
+        processor = Sam3TrackerVideoProcessor.from_pretrained(self.checkpoint, local_files_only=True)
+        session = processor.init_video_session(
+            video=frames,
+            inference_device=self.device,
+            processing_device="cpu",
+            video_storage_device="cpu",
+            dtype=tracker_dtype,
+        )
+        processor.add_inputs_to_inference_session(
+            inference_session=session,
+            frame_idx=0,
+            obj_ids=list(range(1, len(seeds) + 1)),
+            input_masks=[seed.mask for seed in seeds],
+        )
+        tracks: list[tuple[Target | None, ...]] = [tuple(seeds)]
+        from tqdm.auto import tqdm
+
+        with self._torch.inference_mode():
+            for output in tqdm(
+                tracker.propagate_in_video_iterator(session, start_frame_idx=0),
+                total=len(frames),
+                desc=description,
+                unit="frame",
+            ):
+                if output.frame_idx == 0:
+                    continue
+                masks = processor.post_process_masks(
+                    [output.pred_masks], original_sizes=[[session.video_height, session.video_width]]
+                )[0]
+                masks = masks.detach().cpu().numpy()
+                tracks.append(tuple(target_from_mask(mask[0], min_area=self.min_area) for mask in masks))
+        if len(tracks) != len(frames):
+            raise ValueError(f"SAM3 tracker returned {len(tracks)} frames for {len(frames)} input frames")
+        return tracks
