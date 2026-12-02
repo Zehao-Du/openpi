@@ -2,6 +2,7 @@
 artifacts/
 assets/
 checkpoints/
+/time/
 **/data/*
 !**/data/.gitkeep
 !visual_prompt/data/pyproject.toml
